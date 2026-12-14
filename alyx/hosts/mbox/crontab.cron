@@ -17,5 +17,9 @@
 0  7 * * * docker exec ibl_alyx_apache /bin/bash /home/scripts/02b_globus_sync_EST.sh 2>&1 | tee -a /var/log/alyx_globus.log
 0 10 * * * docker exec ibl_alyx_apache /bin/bash /home/scripts/02c_globus_sync_PT.sh 2>&1 | tee -a /var/log/alyx_globus.log
 
+# Histology Globus sync to SDSC (in-container: submits the transfer task and exits)
+0 22 * * * docker exec ibl_alyx_apache /bin/bash /home/scripts/07_histology.sh > /var/log/alyx/histology.log 2>&1
+
 # ibl-impact metrics collection (not alyx-related)
 0 8 * * * /bin/bash -o pipefail -c 'cd /home/ubuntu/Documents/PYTHON/ibl-impact && source /home/ubuntu/.local/bin/env && uv run ibl-impact collect >> /home/ubuntu/Documents/PYTHON/ibl-impact/collect.log 2>&1'
+0 9 * * 1-5 /bin/bash -o pipefail -c 'cd /home/ubuntu/Documents/PYTHON/ibl-impact && source /home/ubuntu/.local/bin/env && uv run ibl-impact report --post >> /home/ubuntu/Documents/PYTHON/ibl-impact/collect.log 2>&1'
