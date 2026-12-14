@@ -25,7 +25,9 @@ DB_PORT="${DB_PORT:-${POSTGRES_PORT:-5432}}"
 DB_NAME="${DB_NAME:-${POSTGRES_DB:-alyx}}"
 DB_USER="${DB_USER:-${POSTGRES_USER:-ibl_dev}}"
 DB_PASSWORD="${DB_PASSWORD:-${POSTGRES_PASSWORD:-}}"
-POSTGRES_CONTAINER="${POSTGRES_CONTAINER:-alyx_postgres}"  # pg_dump installed in this container
+# cortexlab has no postgres container (RDS-backed), so pg_dump runs in a throwaway one.
+# Its major version must be >= the RDS server's (17).
+PG_IMAGE="${PG_IMAGE:-postgres:17}"
 AWS_CONTAINER="${AWS_CONTAINER:-alyx_apache}"  # aws-cli installed in this container
 
 TODAY="$(date -u +%F)"
@@ -39,10 +41,11 @@ weekly_cutoff="$(date -u -d '365 days ago' +%F)"
 monthly_cutoff="$(date -u -d '730 days ago' +%F)"
 
 echo "backup.sh start: date=${TODAY} dow=${DAY_OF_WEEK} dom=${DAY_OF_MONTH}"
-# Prepare docker exec arguments, including passing DB_PASSWORD if set
-docker_exec_args=(-i)
+# Pass DB_PASSWORD through the environment, keeping it off the docker command line
+docker_run_args=(--rm)
 if [[ -n "${DB_PASSWORD:-}" ]]; then
-	docker_exec_args+=(-e "PGPASSWORD=${DB_PASSWORD}")
+	export PGPASSWORD="${DB_PASSWORD}"
+	docker_run_args+=(-e PGPASSWORD)
 fi
 
 create_dump() {
@@ -53,9 +56,9 @@ create_dump() {
 	local part_key="${final_key}.part"
 
 	echo "Creating ${cadence} dump for ${TODAY}"
-	# Stream compressed pg_dump output directly to S3 via the AWS CLI in the other container,
+	# Stream compressed pg_dump output directly to S3 via the AWS CLI in the apache container,
 	# using a .part key to ensure atomicity
-	docker exec "${docker_exec_args[@]}" "${POSTGRES_CONTAINER}" \
+	docker run "${docker_run_args[@]}" "${PG_IMAGE}" \
 		pg_dump -h "${DB_HOST}" -p "${DB_PORT}" -U "${DB_USER}" -d "${DB_NAME}" \
 		| gzip -1 \
 		| docker exec -i "${AWS_CONTAINER}" aws s3 cp - "${part_key}" --only-show-errors
@@ -93,8 +96,16 @@ prune_prefix_by_date() {
 	done
 }
 
+# Manual run: BACKUP_CADENCE=weekly|monthly forces that dump regardless of the date
+if [[ -n "${BACKUP_CADENCE:-}" ]]; then
+	echo "Backup cadence: ${BACKUP_CADENCE} (forced)"
+	case "${BACKUP_CADENCE}" in
+		weekly) create_dump "weekly" "${WEEKLY_PREFIX}" ;;
+		monthly) create_dump "monthly" "${MONTHLY_PREFIX}" ;;
+		*) echo "BACKUP_CADENCE must be weekly or monthly"; exit 1 ;;
+	esac
 # Create a backup dump every Sunday
-if [[ "${DAY_OF_WEEK}" == "7" ]]; then
+elif [[ "${DAY_OF_WEEK}" == "7" ]]; then
 	echo "Backup cadence: weekly"
 	create_dump "weekly" "${WEEKLY_PREFIX}"
 	# If Sunday is also the first of the month, copy the weekly dump to the monthly prefix
